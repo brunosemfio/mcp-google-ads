@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 
 import pytest
@@ -218,6 +219,57 @@ def test_search_builds_query_and_flattens(ads):
             "metrics.cost_micros": None,
         }
     ]
+
+
+PLACEMENT_FIELDS = ["detail_placement_view.display_name", "metrics.impressions"]
+PLACEMENT_NAME = 'Vídeo "oficial" ❤️ {:08d}'
+
+
+def _search_placements(ads, count):
+    ads["rows"]["FROM detail_placement_view"] = [
+        {
+            "detailPlacementView": {"displayName": PLACEMENT_NAME.format(i)},
+            "metrics": {"impressions": str(i % 10)},
+        }
+        for i in range(count)
+    ]
+
+    async def call():
+        async with Client(server.mcp) as client:
+            return await client.call_tool_mcp(
+                "search",
+                {
+                    "customer_id": CID,
+                    "fields": PLACEMENT_FIELDS,
+                    "resource": "detail_placement_view",
+                },
+            )
+
+    return asyncio.run(call())
+
+
+def _json_bytes(value):
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
+
+
+def _rows_under_budget():
+    row = {PLACEMENT_FIELDS[0]: PLACEMENT_NAME.format(0), PLACEMENT_FIELDS[1]: "0"}
+    return (server.MAX_SEARCH_BYTES - 1) // (_json_bytes(row) + 1)
+
+
+def test_search_rejects_result_above_stdio_budget(ads):
+    count = _rows_under_budget() + 1
+    result = _search_placements(ads, count)
+    assert result.isError is True
+    assert f"Result too large: {count} rows" in result.content[0].text
+    assert "limit" in result.content[0].text
+
+
+def test_search_result_just_under_budget_fits_stdio_message(ads):
+    result = _search_placements(ads, _rows_under_budget())
+    assert result.isError is False
+    assert _json_bytes(result.structuredContent["result"]) > server.MAX_SEARCH_BYTES * 0.99
+    assert len(result.model_dump_json(by_alias=True, exclude_none=True).encode()) < 16_000_000
 
 
 def test_get_resource_metadata(monkeypatch):

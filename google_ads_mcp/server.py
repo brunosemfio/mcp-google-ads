@@ -29,6 +29,8 @@ mcp = FastMCP(
 
 MATCH_TYPES = ("EXACT", "PHRASE", "BROAD")
 
+MAX_SEARCH_BYTES = 7_000_000
+
 STRATEGIES = {
     "MANUAL_CPC": ("manualCpc", "manual_cpc.enhanced_cpc_enabled"),
     "MAXIMIZE_CLICKS": ("targetSpend", "target_spend.cpc_bid_ceiling_micros"),
@@ -242,6 +244,8 @@ def search(
         Money fields ending in _micros are in the account currency times 1,000,000.
         int64 values (ids, micros, clicks) are returned as strings; unset fields as null.
         change_event queries must use a LIMIT of at most 10000.
+        Results above 7 MB of JSON are rejected. For large resources such as
+        detail_placement_view, pass limit with orderings or split the query by date or campaign.
     """
     query = f"SELECT {','.join(fields)} FROM {resource}"
     if conditions:
@@ -252,7 +256,15 @@ def search(
         query += f" LIMIT {limit}"
     query += " PARAMETERS omit_unselected_resource_names=true"
     rows = api.search_stream(_cid(customer_id), query, login_customer_id)
-    return [{field: _field(row, field) for field in fields} for row in rows]
+    result = [{field: _field(row, field) for field in fields} for row in rows]
+    size = len(json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode())
+    if size > MAX_SEARCH_BYTES:
+        raise ValueError(
+            f"Result too large: {len(result)} rows, {size / 1_000_000:.1f} MB of JSON "
+            f"(max {MAX_SEARCH_BYTES / 1_000_000:.0f} MB). Pass a smaller limit with orderings, "
+            "or split the query by date or campaign."
+        )
+    return result
 
 
 @mcp.tool(annotations=READ_ONLY)
