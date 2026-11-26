@@ -228,6 +228,17 @@ def search(
 ) -> list[dict[str, Any]] | dict[str, Any]:
     """Fetch data from the Google Ads API with a GAQL query (searchStream).
 
+    Grammar: https://developers.google.com/google-ads/api/docs/query/grammar
+    Resources: https://developers.google.com/google-ads/api/fields/latest/overview
+    Use get_resource_metadata to find the fields you can select, filter and sort for a
+    resource. Do not guess fields and always use full names ('campaign.id', not 'id').
+    Dates are YYYY-MM-DD, e.g. "segments.date BETWEEN '2026-09-01' AND '2026-09-30'".
+    Money fields ending in _micros are in the account currency times 1,000,000.
+    int64 values (ids, micros, clicks) are returned as strings; unset fields as null.
+    change_event queries must use a LIMIT of at most 10000.
+    Results above 7 MB of JSON are rejected unless output_file is passed. For large
+    resources such as detail_placement_view, pass output_file.
+
     Args:
         customer_id: The customer id, digits only (123-456-7890 becomes 1234567890).
         fields: Full field names to select, e.g. ['campaign.id', 'metrics.clicks'].
@@ -238,18 +249,6 @@ def search(
         login_customer_id: Optional manager id for the login-customer-id header.
         output_file: Absolute path of a file to write the rows to as a JSON array, instead of
             returning them. Returns {file, rows, bytes}; read the file with jq.
-
-    Hints:
-        Grammar: https://developers.google.com/google-ads/api/docs/query/grammar
-        Resources: https://developers.google.com/google-ads/api/fields/latest/overview
-        Use get_resource_metadata to find the fields you can select, filter and sort for a
-        resource. Do not guess fields and always use full names ('campaign.id', not 'id').
-        Dates are YYYY-MM-DD, e.g. "segments.date BETWEEN '2026-09-01' AND '2026-09-30'".
-        Money fields ending in _micros are in the account currency times 1,000,000.
-        int64 values (ids, micros, clicks) are returned as strings; unset fields as null.
-        change_event queries must use a LIMIT of at most 10000.
-        Results above 7 MB of JSON are rejected unless output_file is passed. For large
-        resources such as detail_placement_view, pass output_file.
     """
     query = f"SELECT {','.join(fields)} FROM {resource}"
     if conditions:

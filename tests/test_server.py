@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import json
 import os
 
@@ -188,6 +189,17 @@ def test_api_helpers(monkeypatch):
         f"customers/{CID}/googleAds:mutate",
         {"mutateOperations": [{"op": 1}], "validateOnly": True},
     )
+
+
+def test_tool_descriptions_sent_to_client_keep_the_whole_docstring():
+    async def list_tools():
+        async with Client(server.mcp) as client:
+            return await client.list_tools()
+
+    for tool in asyncio.run(list_tools()):
+        summary, _, args = inspect.getdoc(_tool(tool.name)).partition("\n\nArgs:\n")
+        assert tool.description == summary, tool.name
+        assert all(line.startswith("    ") for line in args.splitlines() if line), tool.name
 
 
 def test_list_accessible_customers(monkeypatch):
