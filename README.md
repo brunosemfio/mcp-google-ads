@@ -9,7 +9,7 @@ Servidor MCP (Model Context Protocol) que lê e edita contas do Google Ads pela 
 | Ferramenta | O que faz |
 |---|---|
 | `list_accessible_customers` | Lista os IDs das contas que a credencial acessa diretamente. Uma conta gerente (MCC) aparece aqui; as contas dela são consultadas com `search` no recurso `customer_client`. |
-| `search` | Executa uma consulta GAQL (`searchStream`) montada a partir de `fields`, `resource`, `conditions`, `orderings` e `limit`. Resultado acima de 7 MB de JSON retorna erro, porque a resposta enviada passaria do limite de 16 MB por mensagem do Claude Code e derrubaria a conexão. |
+| `search` | Executa uma consulta GAQL (`searchStream`) montada a partir de `fields`, `resource`, `conditions`, `orderings` e `limit`. Resultado acima de 7 MB de JSON retorna erro, porque a resposta enviada passaria do limite de 16 MB por mensagem do Claude Code e derrubaria a conexão. Com `output_file`, as linhas são gravadas como array JSON no caminho absoluto informado, sem esse limite, e a ferramenta retorna só `file`, `rows` e `bytes`. |
 | `get_resource_metadata` | Lista os campos selecionáveis, filtráveis e ordenáveis de um recurso, incluindo as métricas e os segmentos compatíveis. |
 
 ### Edição

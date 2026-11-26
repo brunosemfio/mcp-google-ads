@@ -225,7 +225,7 @@ PLACEMENT_FIELDS = ["detail_placement_view.display_name", "metrics.impressions"]
 PLACEMENT_NAME = 'Vídeo "oficial" ❤️ {:08d}'
 
 
-def _search_placements(ads, count):
+def _search_placements(ads, count, **extra):
     ads["rows"]["FROM detail_placement_view"] = [
         {
             "detailPlacementView": {"displayName": PLACEMENT_NAME.format(i)},
@@ -242,6 +242,7 @@ def _search_placements(ads, count):
                     "customer_id": CID,
                     "fields": PLACEMENT_FIELDS,
                     "resource": "detail_placement_view",
+                    **extra,
                 },
             )
 
@@ -270,6 +271,21 @@ def test_search_result_just_under_budget_fits_stdio_message(ads):
     assert result.isError is False
     assert _json_bytes(result.structuredContent["result"]) > server.MAX_SEARCH_BYTES * 0.99
     assert len(result.model_dump_json(by_alias=True, exclude_none=True).encode()) < 16_000_000
+
+
+def test_search_writes_result_above_budget_to_output_file(ads, tmp_path):
+    count = _rows_under_budget() + 1
+    path = tmp_path / "rows.json"
+    result = _search_placements(ads, count, output_file=str(path))
+    assert result.isError is False
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    assert len(rows) == count
+    assert rows[1] == {PLACEMENT_FIELDS[0]: PLACEMENT_NAME.format(1), PLACEMENT_FIELDS[1]: "1"}
+    assert result.structuredContent["result"] == {
+        "file": str(path.resolve()),
+        "rows": count,
+        "bytes": path.stat().st_size,
+    }
 
 
 def test_get_resource_metadata(monkeypatch):

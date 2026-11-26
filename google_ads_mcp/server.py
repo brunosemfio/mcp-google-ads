@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import Any, Literal
 
 from fastmcp import FastMCP
@@ -223,7 +224,8 @@ def search(
     orderings: list[str] | None = None,
     limit: int | None = None,
     login_customer_id: str | int | None = None,
-) -> list[dict[str, Any]]:
+    output_file: str | None = None,
+) -> list[dict[str, Any]] | dict[str, Any]:
     """Fetch data from the Google Ads API with a GAQL query (searchStream).
 
     Args:
@@ -234,6 +236,8 @@ def search(
         orderings: ORDER BY clauses.
         limit: Maximum number of rows.
         login_customer_id: Optional manager id for the login-customer-id header.
+        output_file: Absolute path of a file to write the rows to as a JSON array, instead of
+            returning them. Returns {file, rows, bytes}; read the file with jq.
 
     Hints:
         Grammar: https://developers.google.com/google-ads/api/docs/query/grammar
@@ -244,8 +248,8 @@ def search(
         Money fields ending in _micros are in the account currency times 1,000,000.
         int64 values (ids, micros, clicks) are returned as strings; unset fields as null.
         change_event queries must use a LIMIT of at most 10000.
-        Results above 7 MB of JSON are rejected. For large resources such as
-        detail_placement_view, pass limit with orderings or split the query by date or campaign.
+        Results above 7 MB of JSON are rejected unless output_file is passed. For large
+        resources such as detail_placement_view, pass output_file.
     """
     query = f"SELECT {','.join(fields)} FROM {resource}"
     if conditions:
@@ -257,12 +261,16 @@ def search(
     query += " PARAMETERS omit_unselected_resource_names=true"
     rows = api.search_stream(_cid(customer_id), query, login_customer_id)
     result = [{field: _field(row, field) for field in fields} for row in rows]
-    size = len(json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode())
-    if size > MAX_SEARCH_BYTES:
+    data = json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode()
+    if output_file:
+        path = Path(output_file).resolve()
+        path.write_bytes(data)
+        return {"file": str(path), "rows": len(result), "bytes": len(data)}
+    if len(data) > MAX_SEARCH_BYTES:
         raise ValueError(
-            f"Result too large: {len(result)} rows, {size / 1_000_000:.1f} MB of JSON "
-            f"(max {MAX_SEARCH_BYTES / 1_000_000:.0f} MB). Pass a smaller limit with orderings, "
-            "or split the query by date or campaign."
+            f"Result too large: {len(result)} rows, {len(data) / 1_000_000:.1f} MB of JSON "
+            f"(max {MAX_SEARCH_BYTES / 1_000_000:.0f} MB). Pass output_file to write the rows "
+            "to a file, or a smaller limit with orderings."
         )
     return result
 
