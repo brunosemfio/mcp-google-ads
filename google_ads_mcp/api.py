@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import os
 import re
+from pathlib import Path
 from typing import Any
 
 from .auth import get_session, load_env_files
 
 API_VERSION = "v25"
 BASE = f"https://googleads.googleapis.com/{API_VERSION}"
+UPLOAD_BASE = f"https://googleads.googleapis.com/resumable/upload/{API_VERSION}"
 TIMEOUT = 120
 
 
@@ -75,6 +77,31 @@ def post(path: str, body: dict[str, Any], login_customer_id: str | int | None = 
         f"{BASE}/{path}", json=body, headers=_headers(login_customer_id), timeout=TIMEOUT
     )
     return _check(response)
+
+
+def upload_video(customer_id: str, path: Path, metadata: dict[str, Any]) -> str:
+    session = get_session()
+    start = session.post(
+        f"{UPLOAD_BASE}/customers/{customer_id}/youTubeVideoUploads:create",
+        json={"customer_id": customer_id, "you_tube_video_upload": metadata},
+        headers={
+            **_headers(),
+            "X-Goog-Upload-Protocol": "resumable",
+            "X-Goog-Upload-Command": "start",
+            "X-Goog-Upload-Header-Content-Length": str(path.stat().st_size),
+        },
+        timeout=TIMEOUT,
+    )
+    if start.status_code >= 400:
+        raise _error(start)
+    with path.open("rb") as video:
+        response = session.put(
+            start.headers["x-goog-upload-url"],
+            data=video,
+            headers={"X-Goog-Upload-Command": "upload, finalize", "X-Goog-Upload-Offset": "0"},
+            timeout=TIMEOUT,
+        )
+    return _check(response)["resourceName"]
 
 
 def search_stream(

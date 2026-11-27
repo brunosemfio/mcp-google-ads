@@ -35,9 +35,15 @@ def validate_only_guard(monkeypatch):
 
     def guarded_post(path, body, login_customer_id=None):
         assert not path.endswith(":dismiss"), "integration tests must never dismiss"
+        assert not path.endswith(":remove"), "integration tests must never remove videos"
         return _real_post(path, body, login_customer_id)
 
     monkeypatch.setattr(api, "post", guarded_post)
+
+    def guarded_upload(*args):
+        raise AssertionError("integration tests must never upload videos")
+
+    monkeypatch.setattr(api, "upload_video", guarded_upload)
 
 
 def _first(fields, resource, conditions):
@@ -392,3 +398,28 @@ def test_create_responsive_search_ad(keyword):
         path1="test",
     )
     _assert_preview(result)
+
+
+def test_upload_video(tmp_path):
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"x")
+    result = _tool("upload_video")(CID, str(video), "MCP integration test")
+    _assert_preview(result)
+    assert result["after"]["account"]
+
+
+def test_create_video_asset():
+    result = _tool("create_video_asset")(CID, "jNQXAC9IVRw")
+    _assert_preview(result)
+
+
+def test_remove_videos():
+    row = _first(
+        ["you_tube_video_upload.resource_name"],
+        "you_tube_video_upload",
+        ["you_tube_video_upload.state != 'UNAVAILABLE'"],
+    )
+    name = row["you_tube_video_upload.resource_name"]
+    result = _tool("remove_videos")(CID, [name])
+    _assert_preview(result)
+    assert result["before"][0]["resource_name"] == name

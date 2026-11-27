@@ -191,6 +191,65 @@ def test_api_helpers(monkeypatch):
     )
 
 
+def test_upload_video_uses_resumable_protocol(monkeypatch, tmp_path):
+    monkeypatch.setenv("GOOGLE_ADS_DEVELOPER_TOKEN", "tok")
+    monkeypatch.delenv("GOOGLE_ADS_LOGIN_CUSTOMER_ID", raising=False)
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"0123456789")
+    calls = []
+
+    class FakeSession:
+        def post(self, url, json, headers, timeout):
+            calls.append(("POST", url, json, headers))
+            return FakeResponse(200, headers={"x-goog-upload-url": "https://up/1"})
+
+        def put(self, url, data, headers, timeout):
+            calls.append(("PUT", url, data.read(), headers))
+            return FakeResponse(200, {"resourceName": f"customers/{CID}/youTubeVideoUploads/7"})
+
+    monkeypatch.setattr(api, "get_session", FakeSession)
+    name = api.upload_video(CID, video, {"video_title": "T"})
+
+    assert name == f"customers/{CID}/youTubeVideoUploads/7"
+    assert calls == [
+        (
+            "POST",
+            f"https://googleads.googleapis.com/resumable/upload/{api.API_VERSION}"
+            f"/customers/{CID}/youTubeVideoUploads:create",
+            {"customer_id": CID, "you_tube_video_upload": {"video_title": "T"}},
+            {
+                "developer-token": "tok",
+                "X-Goog-Upload-Protocol": "resumable",
+                "X-Goog-Upload-Command": "start",
+                "X-Goog-Upload-Header-Content-Length": "10",
+            },
+        ),
+        (
+            "PUT",
+            "https://up/1",
+            b"0123456789",
+            {"X-Goog-Upload-Command": "upload, finalize", "X-Goog-Upload-Offset": "0"},
+        ),
+    ]
+
+
+def test_upload_video_reports_start_error(monkeypatch, tmp_path):
+    monkeypatch.setenv("GOOGLE_ADS_DEVELOPER_TOKEN", "tok")
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"x")
+
+    class FakeSession:
+        def post(self, url, json, headers, timeout):
+            return FakeResponse(400, _failure("Bad video"))
+
+        def put(self, *args, **kwargs):
+            pytest.fail("must not upload")
+
+    monkeypatch.setattr(api, "get_session", FakeSession)
+    with pytest.raises(api.GoogleAdsApiError, match="Bad video"):
+        api.upload_video(CID, video, {"video_title": "T"})
+
+
 def test_tool_descriptions_sent_to_client_keep_the_whole_docstring():
     async def list_tools():
         async with Client(server.mcp) as client:
@@ -741,7 +800,7 @@ def test_tool_annotations():
 
     tools = {tool.name: tool.annotations for tool in asyncio.run(list_tools())}
     read = {"list_accessible_customers", "search", "get_resource_metadata"}
-    assert len(tools) == 21
+    assert len(tools) == 24
     for name, annotations in tools.items():
         if name in read:
             assert annotations.readOnlyHint is True
@@ -1636,3 +1695,172 @@ def test_create_responsive_search_ad_rules(ads):
     with pytest.raises(ValueError, match="standard search"):
         tool(CID, "5", *texts, "https://x.com")
     assert not ads["mutations"]
+
+
+def test_upload_video(ads, monkeypatch, tmp_path):
+    video = tmp_path / "promo.mp4"
+    video.write_bytes(b"abc")
+    ads["rows"]["FROM customer"] = [{"customer": {"descriptiveName": "Capturepod"}}]
+    uploads = []
+
+    def fake_upload(customer_id, path, metadata):
+        uploads.append((customer_id, path, metadata))
+        return f"customers/{customer_id}/youTubeVideoUploads/7"
+
+    monkeypatch.setattr(api, "upload_video", fake_upload)
+    preview = _tool("upload_video")(CID, str(video), " Promo ", description=" Black Friday ")
+    assert preview == {
+        "applied": False,
+        "before": None,
+        "after": {
+            "account": "Capturepod",
+            "file": str(video.resolve()),
+            "bytes": 3,
+            "title": "Promo",
+            "description": "Black Friday",
+            "privacy": "UNLISTED",
+        },
+        "currency": None,
+        "warnings": ["Google does not validate uploads in advance."],
+    }
+    assert not uploads
+
+    result = _tool("upload_video")(CID, str(video), "Promo", confirm=True)
+    assert uploads == [(CID, video.resolve(), {"video_title": "Promo"})]
+    assert result["applied"] is True
+    assert result["after"]["description"] is None
+    assert result["resource_names"] == [f"customers/{CID}/youTubeVideoUploads/7"]
+
+
+def test_upload_video_rules(ads, monkeypatch, tmp_path):
+    monkeypatch.setattr(api, "upload_video", lambda *args: pytest.fail("must not upload"))
+    tool = _tool("upload_video")
+    video = tmp_path / "promo.mp4"
+    with pytest.raises(ValueError, match="File not found"):
+        tool(CID, str(video), "Promo", confirm=True)
+    video.write_bytes(b"abc")
+    for title in ("  ", "x" * 101):
+        with pytest.raises(ValueError, match="title"):
+            tool(CID, str(video), title, confirm=True)
+    with pytest.raises(ValueError, match="description"):
+        tool(CID, str(video), "Promo", description="x" * 5001, confirm=True)
+    with pytest.raises(ValueError, match="customer not found"):
+        tool(CID, str(video), "Promo", confirm=True)
+
+
+def test_create_video_asset(ads):
+    result = _tool("create_video_asset")(CID, "dQw4w9WgXcQ", name=" Promo ")
+    assert "asset.youtube_video_asset.youtube_video_id = 'dQw4w9WgXcQ'" in ads["queries"][0]
+    assert ads["mutations"] == [
+        {
+            "customer_id": CID,
+            "operations": [
+                {
+                    "assetOperation": {
+                        "create": {
+                            "youtubeVideoAsset": {"youtubeVideoId": "dQw4w9WgXcQ"},
+                            "name": "Promo",
+                        }
+                    }
+                }
+            ],
+            "validate_only": True,
+        }
+    ]
+    assert result["after"] == {"youtube_video_id": "dQw4w9WgXcQ", "name": "Promo"}
+    _tool("create_video_asset")(CID, "dQw4w9WgXcQ")
+    assert ads["mutations"][1]["operations"][0]["assetOperation"]["create"] == {
+        "youtubeVideoAsset": {"youtubeVideoId": "dQw4w9WgXcQ"}
+    }
+
+
+def test_create_video_asset_rules(ads):
+    tool = _tool("create_video_asset")
+    for video_id in ("short", "dQw4w9WgXc'", "https://youtu.be/dQw4w9WgXcQ"):
+        with pytest.raises(ValueError, match="Invalid youtube_video_id"):
+            tool(CID, video_id)
+    ads["rows"]["FROM asset"] = [{"asset": {"resourceName": f"customers/{CID}/assets/9"}}]
+    with pytest.raises(ValueError, match=f"already has asset customers/{CID}/assets/9"):
+        tool(CID, "dQw4w9WgXcQ", confirm=True)
+    assert not ads["mutations"]
+
+
+def test_remove_videos(ads, monkeypatch):
+    first, second = (f"customers/{CID}/youTubeVideoUploads/{i}" for i in (7, 8))
+    ads["rows"]["FROM you_tube_video_upload"] = [
+        {
+            "youTubeVideoUpload": {
+                "resourceName": first,
+                "videoId": "aaaaaaaaaaa",
+                "state": "PROCESSED",
+                "channelId": "UC1",
+            }
+        },
+        {"youTubeVideoUpload": {"resourceName": second, "state": "FAILED"}},
+    ]
+    ads["rows"]["FROM asset"] = [
+        {
+            "asset": {
+                "youtubeVideoAsset": {"youtubeVideoId": "aaaaaaaaaaa", "youtubeVideoTitle": "Promo"}
+            }
+        }
+    ]
+    posts = []
+
+    def fake_post(path, body, login_customer_id=None):
+        posts.append((path, body))
+        return {"resourceNames": body["resourceNames"]}
+
+    monkeypatch.setattr(api, "post", fake_post)
+    preview = _tool("remove_videos")(CID, [first, second, first])
+    assert f"IN ('{first}', '{second}')" in ads["queries"][0]
+    assert "you_tube_video_upload.state != 'UNAVAILABLE'" in ads["queries"][0]
+    assert "youtube_video_id IN ('aaaaaaaaaaa')" in ads["queries"][1]
+    assert preview["applied"] is False
+    assert preview["before"] == [
+        {
+            "resource_name": first,
+            "video_id": "aaaaaaaaaaa",
+            "state": "PROCESSED",
+            "channel_id": "UC1",
+            "title": "Promo",
+        },
+        {
+            "resource_name": second,
+            "video_id": None,
+            "state": "FAILED",
+            "channel_id": None,
+            "title": None,
+        },
+    ]
+    assert "resource_names" not in preview
+    assert not posts
+
+    result = _tool("remove_videos")(CID, [first, second], confirm=True)
+    assert posts == [
+        (f"customers/{CID}/youTubeVideoUploads:remove", {"resourceNames": [first, second]})
+    ]
+    assert result["applied"] is True
+    assert result["resource_names"] == [first, second]
+    assert not ads["mutations"]
+
+
+def test_remove_videos_rules(ads, monkeypatch):
+    monkeypatch.setattr(api, "post", lambda *args, **kwargs: pytest.fail("must not post"))
+    tool = _tool("remove_videos")
+    with pytest.raises(ValueError, match="must not be empty"):
+        tool(CID, [])
+    for name in (
+        "customers/999/youTubeVideoUploads/7",
+        f"customers/{CID}/assets/7",
+        f"customers/{CID}/youTubeVideoUploads/7' OR '1'='1",
+    ):
+        with pytest.raises(ValueError, match="Invalid video upload"):
+            tool(CID, [name], confirm=True)
+    with pytest.raises(ValueError, match="already removed"):
+        tool(CID, [f"customers/{CID}/youTubeVideoUploads/7"], confirm=True)
+    ads["rows"]["FROM you_tube_video_upload"] = [
+        {"youTubeVideoUpload": {"resourceName": f"customers/{CID}/youTubeVideoUploads/7"}}
+    ]
+    tool(CID, [f"customers/{CID}/youTubeVideoUploads/7"])
+    assert not any("FROM asset" in query for query in ads["queries"])

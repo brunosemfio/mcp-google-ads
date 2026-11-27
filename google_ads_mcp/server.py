@@ -21,7 +21,8 @@ mcp = FastMCP(
         "find accounts, campaigns, ad groups, ads and keywords, and get_resource_metadata to "
         "discover valid fields. Write tools default to confirm=false: the change is only "
         "validated by Google (validateOnly) and a before/after preview is returned; "
-        "dismiss_recommendations is only looked up, since Google cannot validate it. Show the "
+        "upload_video, remove_videos and dismiss_recommendations are only checked locally or "
+        "looked up, since Google cannot validate them. Show the "
         "preview to the user and call the tool again with confirm=true ONLY after the user "
         "explicitly approves that specific change in the conversation. Money amounts are in the "
         "account currency (returned as `currency`), never in micros."
@@ -1861,6 +1862,181 @@ def create_responsive_search_ad(
             **paths,
         },
     )
+
+
+@mcp.tool(annotations=WRITE)
+def upload_video(
+    customer_id: str | int,
+    file_path: str,
+    title: str,
+    description: str | None = None,
+    confirm: bool = False,
+) -> dict[str, Any]:
+    """Upload a video file to the Google-managed YouTube channel of the Ads account, as an
+    unlisted video.
+
+    file_path is the absolute path of the video file. title is required (up to 100
+    characters); description is optional (up to 5000 characters). YouTube processes the video
+    after the upload: follow it with `search` on you_tube_video_upload (fields
+    you_tube_video_upload.resource_name, you_tube_video_upload.video_id,
+    you_tube_video_upload.state) and, once the state is PROCESSED, add the video to the asset
+    library with create_video_asset. Google has no validateOnly for uploads: with
+    confirm=false (default) only the account, file, title and description are checked and a
+    preview is returned. Call again with confirm=true only after the user explicitly approves
+    the preview. With confirm=true resource_names[0] is the upload
+    (customers/<id>/youTubeVideoUploads/<upload_id>).
+    """
+    path = Path(file_path).resolve()
+    if not path.is_file():
+        raise ValueError(f"File not found: {path}.")
+    title = title.strip()
+    if not 1 <= len(title) <= 100:
+        raise ValueError("title must have between 1 and 100 characters.")
+    description = (description or "").strip()
+    if len(description) > 5000:
+        raise ValueError("description must have at most 5000 characters.")
+    cid = _cid(customer_id)
+    row = _query_one(cid, "SELECT customer.descriptive_name FROM customer", "customer")
+    metadata = {"video_title": title}
+    if description:
+        metadata["video_description"] = description
+    result: dict[str, Any] = {
+        "applied": confirm,
+        "before": None,
+        "after": {
+            "account": _field(row, "customer.descriptive_name"),
+            "file": str(path),
+            "bytes": path.stat().st_size,
+            "title": title,
+            "description": description or None,
+            "privacy": "UNLISTED",
+        },
+        "currency": None,
+        "warnings": ["Google does not validate uploads in advance."],
+    }
+    if confirm:
+        result["resource_names"] = [api.upload_video(cid, path, metadata)]
+    return result
+
+
+@mcp.tool(annotations=WRITE)
+def create_video_asset(
+    customer_id: str | int,
+    youtube_video_id: str,
+    name: str | None = None,
+    confirm: bool = False,
+) -> dict[str, Any]:
+    """Add a YouTube video to the account asset library as a YOUTUBE_VIDEO asset.
+
+    youtube_video_id is the 11-character YouTube id: the you_tube_video_upload.video_id of an
+    upload_video upload whose state is PROCESSED, or the id of any public or unlisted YouTube
+    video. name is the asset name in the library (optional). Videos that already have an asset
+    in the account are refused. With confirm=true resource_names[0] is the new asset. With
+    confirm=false (default) the creation is only validated and a preview is returned. Call
+    again with confirm=true only after the user explicitly approves the preview.
+    """
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", youtube_video_id):
+        raise ValueError(f"Invalid youtube_video_id {youtube_video_id!r}: must have 11 characters.")
+    cid = _cid(customer_id)
+    existing = api.search_stream(
+        cid,
+        "SELECT asset.resource_name FROM asset WHERE asset.type = 'YOUTUBE_VIDEO' "
+        f"AND asset.youtube_video_asset.youtube_video_id = '{youtube_video_id}'",
+    )
+    if existing:
+        asset_name = _field(existing[0], "asset.resource_name")
+        raise ValueError(f"Video {youtube_video_id} already has asset {asset_name}.")
+    asset: dict[str, Any] = {"youtubeVideoAsset": {"youtubeVideoId": youtube_video_id}}
+    if name and name.strip():
+        asset["name"] = name.strip()
+    return _write(
+        cid,
+        [{"assetOperation": {"create": asset}}],
+        confirm,
+        before=None,
+        after={"youtube_video_id": youtube_video_id, "name": asset.get("name")},
+    )
+
+
+@mcp.tool(annotations=WRITE)
+def remove_videos(
+    customer_id: str | int,
+    resource_names: list[str],
+    confirm: bool = False,
+) -> dict[str, Any]:
+    """Permanently delete uploaded videos from the asset library and from YouTube, in one call.
+
+    resource_names are you_tube_video_upload.resource_name values returned by `search`, e.g.
+    customers/123/youTubeVideoUploads/456; that resource lists the videos uploaded to the
+    account. Removed videos stay listed there with state UNAVAILABLE. Other video assets, such
+    as links to existing YouTube videos, cannot be deleted by the API; unlink them with
+    remove_assets. Google has no validateOnly for this
+    removal: with confirm=false (default) the uploads are only looked up and a preview is
+    returned. Call again with confirm=true only after the user explicitly approves the preview.
+    """
+    cid = _cid(customer_id)
+    names = list(dict.fromkeys(resource_names))
+    if not names:
+        raise ValueError("resource_names must not be empty.")
+    for name in names:
+        match = re.fullmatch(r"customers/(\d+)/youTubeVideoUploads/\d+", name)
+        if not match or match.group(1) != cid:
+            raise ValueError(f"Invalid video upload resource_name {name!r} for account {cid}.")
+    quoted = ", ".join(f"'{name}'" for name in names)
+    rows = {
+        _field(row, "you_tube_video_upload.resource_name"): row
+        for row in api.search_stream(
+            cid,
+            "SELECT you_tube_video_upload.resource_name, you_tube_video_upload.video_id, "
+            "you_tube_video_upload.state, you_tube_video_upload.channel_id "
+            "FROM you_tube_video_upload "
+            f"WHERE you_tube_video_upload.resource_name IN ({quoted}) "
+            "AND you_tube_video_upload.state != 'UNAVAILABLE'",
+        )
+    }
+    missing = [name for name in names if name not in rows]
+    if missing:
+        raise ValueError(
+            f"Video uploads not found or already removed in account {cid}: {', '.join(missing)}."
+        )
+    video_ids = [_field(rows[name], "you_tube_video_upload.video_id") for name in names]
+    titles = {}
+    if any(video_ids):
+        quoted_ids = ", ".join(f"'{video_id}'" for video_id in video_ids if video_id)
+        titles = {
+            _field(row, "asset.youtube_video_asset.youtube_video_id"): _field(
+                row, "asset.youtube_video_asset.youtube_video_title"
+            )
+            for row in api.search_stream(
+                cid,
+                "SELECT asset.youtube_video_asset.youtube_video_id, "
+                "asset.youtube_video_asset.youtube_video_title FROM asset "
+                f"WHERE asset.youtube_video_asset.youtube_video_id IN ({quoted_ids})",
+            )
+        }
+    result: dict[str, Any] = {
+        "applied": confirm,
+        "before": [
+            {
+                "resource_name": name,
+                "video_id": video_id,
+                "state": _field(rows[name], "you_tube_video_upload.state"),
+                "channel_id": _field(rows[name], "you_tube_video_upload.channel_id"),
+                "title": titles.get(video_id),
+            }
+            for name, video_id in zip(names, video_ids, strict=True)
+        ],
+        "after": None,
+        "currency": None,
+        "warnings": [
+            f"{len(names)} video(s) will be permanently deleted from the asset library and from "
+            "YouTube. Google does not validate this removal in advance."
+        ],
+    }
+    if confirm:
+        response = api.post(f"customers/{cid}/youTubeVideoUploads:remove", {"resourceNames": names})
+        result["resource_names"] = response.get("resourceNames", [])
+    return result
 
 
 def main() -> None:

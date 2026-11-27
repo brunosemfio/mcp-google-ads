@@ -1,6 +1,6 @@
 # Google Ads MCP Server
 
-Servidor MCP (Model Context Protocol) que lê e edita contas do Google Ads pela Google Ads API REST (`v25`). As ferramentas de leitura têm os mesmos parâmetros do [googleads/google-ads-mcp](https://github.com/googleads/google-ads-mcp). As ferramentas de edição alteram status, orçamento, lances, estratégia de lance, palavras-chave, locais, programação de horários e URL final dos anúncios, criam e desvinculam assets (sitelinks, frases de destaque, snippets estruturados e chamadas), criam campanhas de pesquisa, grupos de anúncios e anúncios responsivos, clonam campanhas de pesquisa e dispensam recomendações, sempre com uma prévia antes da alteração real.
+Servidor MCP (Model Context Protocol) que lê e edita contas do Google Ads pela Google Ads API REST (`v25`). As ferramentas de leitura têm os mesmos parâmetros do [googleads/google-ads-mcp](https://github.com/googleads/google-ads-mcp). As ferramentas de edição alteram status, orçamento, lances, estratégia de lance, palavras-chave, locais, programação de horários e URL final dos anúncios, criam e desvinculam assets (sitelinks, frases de destaque, snippets estruturados e chamadas), sobem e apagam vídeos da biblioteca de assets, criam campanhas de pesquisa, grupos de anúncios e anúncios responsivos, clonam campanhas de pesquisa e dispensam recomendações, sempre com uma prévia antes da alteração real.
 
 ## Ferramentas expostas
 
@@ -33,6 +33,9 @@ Servidor MCP (Model Context Protocol) que lê e edita contas do Google Ads pela 
 | `set_ad_final_url` | Altera a URL final de um anúncio (`ad_id`). |
 | `add_assets` | Cria sitelinks, frases de destaque, snippets estruturados e chamadas e vincula à conta (padrão), a uma campanha (`campaign_id`) ou a um grupo de anúncios (`ad_group_id`), numa única chamada. |
 | `remove_assets` | Desvincula assets pelos `resource_names` que o `search` retorna (`customerAssets`, `campaignAssets` ou `adGroupAssets`), numa única chamada. O asset continua na biblioteca da conta. |
+| `upload_video` | Sobe um arquivo de vídeo para o canal do YouTube que o Google gerencia para a conta de Ads, como vídeo não listado. Ver [Subir um vídeo](#subir-um-vídeo). |
+| `create_video_asset` | Cria na biblioteca da conta um asset de vídeo (`YOUTUBE_VIDEO`) a partir do ID de um vídeo do YouTube. Recusa vídeo que já tem asset na conta. |
+| `remove_videos` | Apaga vídeos enviados para a conta pelos `resource_names` que o `search` retorna no recurso `you_tube_video_upload`, numa única chamada. O vídeo sai da biblioteca de assets e do YouTube, sem volta. |
 | `dismiss_recommendations` | Dispensa recomendações do Google pelos `resource_names` que o `search` retorna no recurso `recommendation`, numa única chamada de até 100 recomendações do mesmo tipo. As campanhas não mudam. As recomendações dispensadas deixam de contar no índice de otimização. |
 
 As ferramentas de leitura são anotadas com `readOnlyHint=true`. As ferramentas de edição são anotadas com `readOnlyHint=false` e `destructiveHint=true`. Com essas anotações, o Claude Code pede permissão a cada chamada de edição. Não inclua as ferramentas de edição na allowlist de permissões.
@@ -74,6 +77,7 @@ Regras aplicadas pelas ferramentas:
 - `add_assets` ignora assets com o mesmo conteúdo já vinculados no destino e registra cada um em `warnings`. O `validateOnly` do Google não detecta assets duplicados.
 - Assets da conta aparecem em todas as campanhas. Assets de um tipo vinculados a uma campanha ou a um grupo de anúncios substituem, ali, os assets desse tipo dos níveis acima. `add_assets` registra esse aviso quando o destino ainda não tinha assets do tipo.
 - A API não tem `validateOnly` para dispensar recomendações. Com `confirm=false`, `dismiss_recommendations` só consulta as recomendações e monta a prévia, sem validação do Google. A prévia registra esse aviso.
+- A API não tem `validateOnly` para subir nem para apagar vídeos. Com `confirm=false`, `upload_video` só confere a conta, o arquivo, o título e a descrição, e `remove_videos` só consulta os vídeos. A prévia registra esse aviso.
 - Erros da API retornam a mensagem do Google e o `Request ID`.
 
 ### Criar uma campanha do zero
@@ -114,6 +118,18 @@ Para abrir a mesma campanha em outra cidade:
 5. Troque as palavras-chave com nome de cidade com `remove_keywords` e `add_keywords`.
 6. Ajuste orçamento e meta com `set_campaign_budget` e `set_bidding_strategy`.
 7. Ative a campanha com `set_status`.
+
+### Subir um vídeo
+
+`upload_video` envia o vídeo para o canal do YouTube que o Google gerencia para a conta de Ads. O vídeo fica não listado. O título é obrigatório, com até 100 caracteres. A descrição é opcional, com até 5000 caracteres.
+
+Para colocar o vídeo na biblioteca de assets:
+
+1. Suba o arquivo com `upload_video`. Com `confirm=true`, `resource_names[0]` é o upload.
+2. Acompanhe o processamento com `search` no recurso `you_tube_video_upload`, nos campos `you_tube_video_upload.video_id` e `you_tube_video_upload.state`.
+3. Quando o estado for `PROCESSED`, crie o asset com `create_video_asset` e o `video_id`.
+
+`remove_videos` só apaga vídeos listados em `you_tube_video_upload`. O vídeo apagado continua listado ali, com o estado `UNAVAILABLE`, e a ferramenta recusa apagar de novo. A API não apaga outros assets de vídeo, como links para vídeos que já estavam no YouTube. Para tirar esses vídeos das campanhas, desvincule com `remove_assets`.
 
 ## Pré-requisitos
 
@@ -334,7 +350,7 @@ GOOGLE_ADS_TEST_CUSTOMER_ID=1112223333 \
 uv run pytest -m integration
 ```
 
-Os testes de integração executam cada ferramenta de edição somente com `validateOnly=true`. `dismiss_recommendations` executa somente com `confirm=false`. Uma fixture falha o teste se alguma chamada tentar aplicar uma alteração ou dispensar uma recomendação. Nenhum teste altera a conta.
+Os testes de integração executam cada ferramenta de edição somente com `validateOnly=true`. `dismiss_recommendations`, `upload_video` e `remove_videos` executam somente com `confirm=false`. Uma fixture falha o teste se alguma chamada tentar aplicar uma alteração, dispensar uma recomendação, subir um vídeo ou apagar um vídeo. Nenhum teste altera a conta.
 
 O CI (GitHub Actions, branch `main`) roda ruff, mypy e os testes unitários com cobertura mínima de 65% em Python 3.10 e 3.12.
 
@@ -354,3 +370,4 @@ A versão da API fica na constante `API_VERSION` em `google_ads_mcp/api.py`. O G
 - "Crie uma campanha de pesquisa para Dallas com US$ 50 por dia, maximizar conversões e CPA desejado de US$ 40."
 - "Crie as frases de destaque 'Free Delivery' e '24/7 Support' na conta Y."
 - "Liste as recomendações da conta Y e dispense as de expansão para a Rede de Display."
+- "Suba o vídeo /Users/voce/Videos/promo.mp4 na biblioteca de assets da conta Y com o título 'Promo Black Friday'."
